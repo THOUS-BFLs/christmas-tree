@@ -14,8 +14,8 @@ function dist2D(a: NormalizedLandmark, b: NormalizedLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-const LOCAL_WASM_DIR = '/wasm';
-const LOCAL_MODEL_PATH = '/models/hand_landmarker.task';
+const LOCAL_WASM_DIR = './wasm';
+const LOCAL_MODEL_PATH = './models/hand_landmarker.task';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
