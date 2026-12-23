@@ -14,12 +14,19 @@ function dist2D(a: NormalizedLandmark, b: NormalizedLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
+function getBaseHref(): string {
+  const uri = document.baseURI;
+  if (uri.endsWith('/')) return uri;
+  const lastSegment = uri.split('/').pop() || '';
+  return lastSegment.includes('.') ? uri : `${uri}/`;
+}
+
 function getLocalWasmDir(): string {
-  return new URL('wasm', document.baseURI).href;
+  return new URL('wasm', getBaseHref()).href;
 }
 
 function getLocalModelUrl(): string {
-  return new URL('models/hand_landmarker.task', document.baseURI).href;
+  return new URL('models/hand_landmarker.task', getBaseHref()).href;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -48,11 +55,11 @@ async function fetchModelWithProgress(
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) {
-      throw new Error(`未找到手势模型 (HTTP ${res.status})：请确认已推送 public/models/hand_landmarker.task`);
+      throw new Error(`未找到手势模型 (HTTP ${res.status})：${url}`);
     }
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('text/html')) {
-      throw new Error('模型路径返回了网页而非模型文件，请确认 public/models/hand_landmarker.task 存在');
+      throw new Error(`模型地址返回了网页而非文件：${url}`);
     }
 
     const total = Number(res.headers.get('content-length')) || 0;
@@ -115,7 +122,7 @@ export class HandGestureController {
   public async initialize(onProgress?: (msg: string) => void): Promise<void> {
     if (this.landmarker) return;
 
-    // 1. Resolve local wasm directory URL relative to document.baseURI (cached across retries)
+    // 1. Resolve local wasm URL against document.baseURI (works on both root and subpath hosts)
     if (!this.cachedVision) {
       onProgress?.('正在准备本地识别引擎…');
       this.cachedVision = await withTimeout(
@@ -125,13 +132,13 @@ export class HandGestureController {
       );
     }
 
-    // 2. Fetch local hand_landmarker.task once relative to document.baseURI with progress & HTTP checks
+    // 2. Fetch local hand_landmarker.task once against document.baseURI with live progress
     if (!this.cachedModelBuffer) {
       onProgress?.('正在下载手势模型 (约 7.5 MB)…');
       this.cachedModelBuffer = await fetchModelWithProgress(getLocalModelUrl(), 60000, onProgress);
     }
 
-    // 3. Create HandLandmarker (first call also loads ~14 MB vision_wasm_internal.wasm, so allow generous time)
+    // 3. Create HandLandmarker (first call also loads ~14 MB vision_wasm_internal.wasm)
     onProgress?.('正在加载识别引擎 (首次约 14 MB，请稍候)…');
     let lastError: unknown = null;
     try {
