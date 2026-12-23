@@ -14,13 +14,8 @@ function dist2D(a: NormalizedLandmark, b: NormalizedLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-const WASM_CDNS = [
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm',
-  'https://unpkg.com/@mediapipe/tasks-vision@1.5.0/wasm',
-];
-
-const MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const LOCAL_WASM_DIR = '/wasm';
+const LOCAL_MODEL_PATH = '/models/hand_landmarker.task';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -38,26 +33,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-async function fetchModelBuffer(url: string, timeoutMs: number): Promise<Uint8Array> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`模型下载失败 (HTTP ${res.status})`);
-    }
-    const buf = await res.arrayBuffer();
-    return new Uint8Array(buf);
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('模型下载超时，请检查网络或代理');
-    }
-    throw new Error('无法连接手势模型地址（需访问 storage.googleapis.com）');
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 export class HandGestureController {
   private landmarker: HandLandmarker | null = null;
   private lastVideoTime = -1;
@@ -71,39 +46,21 @@ export class HandGestureController {
   public async initialize(onProgress?: (msg: string) => void): Promise<void> {
     if (this.landmarker) return;
 
-    // 1. Load WASM runtime (jsdelivr primary, unpkg fallback)
-    onProgress?.('正在加载识别引擎 (WASM)…');
-    let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>> | null = null;
-    let lastWasmErr: unknown = null;
-    for (const base of WASM_CDNS) {
-      try {
-        vision = await withTimeout(
-          FilesetResolver.forVisionTasks(base),
-          12000,
-          '识别引擎加载超时'
-        );
-        break;
-      } catch (err) {
-        lastWasmErr = err;
-      }
-    }
-    if (!vision) {
-      throw lastWasmErr instanceof Error
-        ? lastWasmErr
-        : new Error('识别引擎加载失败，请检查网络连接');
-    }
+    // 1. Load WASM runtime from local /wasm directory (zero external CDN requests)
+    onProgress?.('正在加载本地识别引擎 (WASM)…');
+    const vision = await withTimeout(
+      FilesetResolver.forVisionTasks(LOCAL_WASM_DIR),
+      15000,
+      '本地识别引擎加载超时，请确认 /wasm 文件已正确部署'
+    );
 
-    // 2. Download hand_landmarker.task model with explicit timeout & clear error
-    onProgress?.('正在下载手势模型 (~8MB)…');
-    const modelBuffer = await fetchModelBuffer(MODEL_URL, 18000);
-
-    // 3. Create HandLandmarker (try GPU with short timeout, fallback seamlessly to CPU)
-    onProgress?.('正在启动手势模型…');
+    // 2. Create HandLandmarker from local /models/hand_landmarker.task (GPU with CPU fallback)
+    onProgress?.('正在启动本地手势模型…');
     try {
       this.landmarker = await withTimeout(
         HandLandmarker.createFromOptions(vision, {
           baseOptions: {
-            modelAssetBuffer: modelBuffer,
+            modelAssetPath: LOCAL_MODEL_PATH,
             delegate: 'GPU',
           },
           runningMode: 'VIDEO',
@@ -112,7 +69,7 @@ export class HandGestureController {
           minHandPresenceConfidence: 0.55,
           minTrackingConfidence: 0.5,
         }),
-        6000,
+        8000,
         'GPU 初始化超时'
       );
     } catch {
@@ -121,7 +78,7 @@ export class HandGestureController {
       this.landmarker = await withTimeout(
         HandLandmarker.createFromOptions(vision, {
           baseOptions: {
-            modelAssetBuffer: modelBuffer,
+            modelAssetPath: LOCAL_MODEL_PATH,
             delegate: 'CPU',
           },
           runningMode: 'VIDEO',
@@ -130,8 +87,8 @@ export class HandGestureController {
           minHandPresenceConfidence: 0.55,
           minTrackingConfidence: 0.5,
         }),
-        12000,
-        '手势模型启动超时'
+        15000,
+        '本地手势模型启动失败，请确认 /models/hand_landmarker.task 文件存在'
       );
     }
   }
