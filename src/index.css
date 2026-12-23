@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-script: 'Great Vibes', 'Cormorant Garamond', Georgia, cursive;
+    --font-display: 'Cinzel', 'Cormorant Garamond', Georgia, serif;
+    --font-editorial: 'Cormorant Garamond', Georgia, serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #071929;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-script {
+  font-family: var(--font-script);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.ice-glow-text {
+  background: linear-gradient(125deg, #ffe7b8 0%, #ffffff 38%, #a6f2dc 74%, #ffe5b3 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 18px rgba(102, 232, 198, 0.36));
+}
+
+.hud-panel {
+  background: rgba(8, 24, 38, 0.68);
+  border: 1px solid rgba(154, 228, 214, 0.24);
+  box-shadow: 0 16px 38px rgba(3, 12, 22, 0.48), inset 0 1px 0 rgba(235, 250, 246, 0.14);
+}
+
+.hud-button {
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.hud-button:active {
+  transform: scale(0.97);
+}

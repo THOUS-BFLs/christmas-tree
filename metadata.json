@@ -1,0 +1,6 @@
+{
+  "name": "Noël Lumière",
+  "description": "An interactive 3D obsidian-and-gold particle Christmas tree with real-time hand gesture control, Polaroid memory frames, snowfall, and synthesized holiday chimes.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
