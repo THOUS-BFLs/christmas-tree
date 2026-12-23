@@ -14,8 +14,13 @@ function dist2D(a: NormalizedLandmark, b: NormalizedLandmark): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-const LOCAL_WASM_DIR = './wasm';
-const LOCAL_MODEL_PATH = './models/hand_landmarker.task';
+function getLocalWasmDir(): string {
+  return new URL('wasm', document.baseURI).href;
+}
+
+function getLocalModelUrl(): string {
+  return new URL('models/hand_landmarker.task', document.baseURI).href;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -33,8 +38,72 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+async function fetchModelWithProgress(
+  url: string,
+  timeoutMs: number,
+  onProgress?: (msg: string) => void
+): Promise<Uint8Array> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`未找到手势模型 (HTTP ${res.status})：请确认已推送 public/models/hand_landmarker.task`);
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      throw new Error('模型路径返回了网页而非模型文件，请确认 public/models/hand_landmarker.task 存在');
+    }
+
+    const total = Number(res.headers.get('content-length')) || 0;
+    if (!res.body || total <= 0) {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength < 100_000) {
+        throw new Error('手势模型文件不完整，请重新上传 hand_landmarker.task');
+      }
+      return new Uint8Array(buf);
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(99, Math.round((loaded / total) * 100));
+        const loadedMb = (loaded / 1048576).toFixed(1);
+        const totalMb = (total / 1048576).toFixed(1);
+        onProgress?.(`正在下载手势模型 ${pct}% (${loadedMb}/${totalMb} MB)…`);
+      }
+    }
+
+    const out = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (out.byteLength < 100_000) {
+      throw new Error('手势模型文件不完整，请重新上传 hand_landmarker.task');
+    }
+    return out;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('手势模型下载超时，网络较慢时请点击重试');
+    }
+    throw err instanceof Error ? err : new Error('加载本地手势模型失败');
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export class HandGestureController {
   private landmarker: HandLandmarker | null = null;
+  private cachedVision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>> | null = null;
+  private cachedModelBuffer: Uint8Array | null = null;
   private lastVideoTime = -1;
   private smoothHandX = 0;
   private smoothHandY = 0;
@@ -46,21 +115,30 @@ export class HandGestureController {
   public async initialize(onProgress?: (msg: string) => void): Promise<void> {
     if (this.landmarker) return;
 
-    // 1. Load WASM runtime from local /wasm directory (zero external CDN requests)
-    onProgress?.('正在加载本地识别引擎 (WASM)…');
-    const vision = await withTimeout(
-      FilesetResolver.forVisionTasks(LOCAL_WASM_DIR),
-      15000,
-      '本地识别引擎加载超时，请确认 /wasm 文件已正确部署'
-    );
+    // 1. Resolve local wasm directory URL relative to document.baseURI (cached across retries)
+    if (!this.cachedVision) {
+      onProgress?.('正在准备本地识别引擎…');
+      this.cachedVision = await withTimeout(
+        FilesetResolver.forVisionTasks(getLocalWasmDir()),
+        15000,
+        '本地识别引擎路径初始化超时'
+      );
+    }
 
-    // 2. Create HandLandmarker from local /models/hand_landmarker.task (GPU with CPU fallback)
-    onProgress?.('正在启动本地手势模型…');
+    // 2. Fetch local hand_landmarker.task once relative to document.baseURI with progress & HTTP checks
+    if (!this.cachedModelBuffer) {
+      onProgress?.('正在下载手势模型 (约 7.5 MB)…');
+      this.cachedModelBuffer = await fetchModelWithProgress(getLocalModelUrl(), 60000, onProgress);
+    }
+
+    // 3. Create HandLandmarker (first call also loads ~14 MB vision_wasm_internal.wasm, so allow generous time)
+    onProgress?.('正在加载识别引擎 (首次约 14 MB，请稍候)…');
+    let lastError: unknown = null;
     try {
       this.landmarker = await withTimeout(
-        HandLandmarker.createFromOptions(vision, {
+        HandLandmarker.createFromOptions(this.cachedVision, {
           baseOptions: {
-            modelAssetPath: LOCAL_MODEL_PATH,
+            modelAssetBuffer: this.cachedModelBuffer.slice(),
             delegate: 'GPU',
           },
           runningMode: 'VIDEO',
@@ -69,16 +147,21 @@ export class HandGestureController {
           minHandPresenceConfidence: 0.55,
           minTrackingConfidence: 0.5,
         }),
-        8000,
-        'GPU 初始化超时'
+        45000,
+        '识别引擎加载超时（GPU）'
       );
-    } catch {
-      // Fallback to CPU delegate when WebGL GPU delegate is busy or unavailable
-      onProgress?.('切换至兼容模式启动…');
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+
+    // Fallback to CPU delegate reusing the already-downloaded model buffer
+    onProgress?.('切换至兼容模式启动…');
+    try {
       this.landmarker = await withTimeout(
-        HandLandmarker.createFromOptions(vision, {
+        HandLandmarker.createFromOptions(this.cachedVision, {
           baseOptions: {
-            modelAssetPath: LOCAL_MODEL_PATH,
+            modelAssetBuffer: this.cachedModelBuffer.slice(),
             delegate: 'CPU',
           },
           runningMode: 'VIDEO',
@@ -87,9 +170,17 @@ export class HandGestureController {
           minHandPresenceConfidence: 0.55,
           minTrackingConfidence: 0.5,
         }),
-        15000,
-        '本地手势模型启动失败，请确认 /models/hand_landmarker.task 文件存在'
+        45000,
+        '识别引擎加载超时，网络较慢时请稍后重试'
       );
+    } catch (cpuErr) {
+      const detail =
+        cpuErr instanceof Error && cpuErr.message
+          ? cpuErr.message
+          : lastError instanceof Error && lastError.message
+          ? lastError.message
+          : '未知错误';
+      throw new Error(`手势模型启动失败：${detail}`);
     }
   }
 
